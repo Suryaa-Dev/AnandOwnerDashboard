@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
+body { margin: 0; background: #f9fafb; -webkit-font-smoothing: antialiased; }
+button { touch-action: manipulation; }
+input, select { font-size: 16px; } /* stops iOS zooming into form fields */
+
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.fade-up { animation: fadeUp .25s ease-out both; }
+@keyframes sheetUp { from { transform: translateY(100%); } to { transform: none; } }
+.sheet-up { animation: sheetUp .22s ease-out both; }
+
+@media (prefers-reduced-motion: reduce) { .fade-up, .sheet-up { animation: none; } }
+
+/* recharts text stays readable on small screens */
+.recharts-text { font-size: 11px; }
