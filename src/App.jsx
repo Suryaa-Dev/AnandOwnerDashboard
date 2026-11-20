@@ -6,6 +6,7 @@ import { fetchAllRows } from './lib/fetchAll';
 import { fetchMenuItems, buildCategoryLookup } from './lib/menu';
 import { resolveRange, previousRange, formatISTTime, formatDateKey } from './lib/time';
 import { enrichBills, inr, num } from './lib/analytics';
+import { getLang, setLang, registerNames } from './i18n';
 
 import { LoadingBlock } from './components/dashboard/shared';
 
@@ -82,6 +83,9 @@ export default function App() {
   const [lastRefresh, setLastRefresh] = useState(new Date());
   const [online, setOnline] = useState(navigator.onLine);
   const [sheet, setSheet] = useState(null); // 'range' | 'branch' | 'more'
+  const lang = getLang();
+  // switching language saves it and reloads, so the whole screen is always in one language
+  const chooseLang = (l) => { if (l !== lang) { setLang(l); window.location.reload(); } };
   const [draftStart, setDraftStart] = useState('');
   const [draftEnd, setDraftEnd] = useState('');
 
@@ -141,7 +145,7 @@ export default function App() {
     return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
   }, []);
 
-  useEffect(() => { if (ready) fetchMenuItems().then(({ items }) => setMenuItems(items)); }, [ready]);
+  useEffect(() => { if (ready) fetchMenuItems().then(({ items }) => { setMenuItems(items); registerNames(items); }); }, [ready]);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [activeTab]);
 
   const categoryLookup = useMemo(() => buildCategoryLookup(menuItems), [menuItems]);
@@ -274,6 +278,17 @@ export default function App() {
       {sheet === 'more' && (
         <Sheet title="More" onClose={() => setSheet(null)}>
           <div className="space-y-2">
+            <div className="flex items-center justify-between rounded-xl border border-gray-200 px-4 py-3 mb-3">
+              <span className="font-semibold text-gray-900">{lang === 'mr' ? 'भाषा' : 'Language'}</span>
+              <div className="flex rounded-full bg-gray-100 p-1">
+                {[['en', 'English'], ['mr', 'मराठी']].map(([id, label]) => (
+                  <button key={id} onClick={() => chooseLang(id)}
+                    className={`px-4 py-1.5 rounded-full text-sm font-semibold transition-colors ${lang === id ? 'bg-orange-500 text-white' : 'text-gray-600'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {MORE_TABS.map(t => (
               <button key={t.id} onClick={() => { setActiveTab(t.id); setSheet(null); }}
                 className={`w-full flex items-center justify-between px-4 py-3.5 rounded-xl border text-left ${activeTab === t.id ? 'border-orange-500 bg-orange-50' : 'border-gray-200 active:bg-gray-50'}`}>
