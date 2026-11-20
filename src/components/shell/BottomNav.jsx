@@ -1,14 +1,14 @@
 import React from 'react';
-import { LayoutDashboard, TrendingUp, UtensilsCrossed, Timer, MoreHorizontal } from 'lucide-react';
+import { LayoutDashboard, Users, UtensilsCrossed, Timer, MoreHorizontal } from 'lucide-react';
 
 export const MAIN_TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'time', label: 'Sales', icon: TrendingUp },
   { id: 'menu', label: 'Menu', icon: UtensilsCrossed },
   { id: 'service', label: 'Service', icon: Timer },
+  { id: 'customers', label: 'Customer Insights', icon: Users },
 ];
 export const MORE_TABS = [
-  { id: 'customers', label: 'Customer Insights', hint: 'Who orders what, repeat patterns' },
+  { id: 'time', label: 'Sales', hint: 'Sales trends, busy hours and best days' },
   { id: 'parcel', label: 'Parcel Analysis', hint: 'Dine-in vs parcel' },
   { id: 'reports', label: 'Reports', hint: 'Download PDF reports' },
 ];
@@ -20,10 +20,10 @@ export default function BottomNav({ active, onChange, onMore }) {
       key={label}
       onClick={onClick}
       aria-current={on ? 'page' : undefined}
-      className={`flex-1 flex flex-col items-center justify-center gap-0.5 pt-2 pb-1.5 text-[11px] font-semibold transition-colors ${on ? 'text-orange-600' : 'text-gray-500'}`}
+      className={`flex-1 min-w-0 flex flex-col items-center justify-start gap-0.5 pt-2 pb-1.5 text-[10.5px] leading-tight text-center font-semibold transition-colors ${on ? 'text-orange-600' : 'text-gray-500'}`}
     >
-      <span className={`px-4 py-1 rounded-full transition-colors ${on ? 'bg-orange-100' : ''}`}><Icon size={22} /></span>
-      {label}
+      <span className={`px-3.5 py-1 rounded-full transition-colors ${on ? 'bg-orange-100' : ''}`}><Icon size={22} /></span>
+      <span className="px-0.5 break-words">{label}</span>
     </button>
   );
   return (
