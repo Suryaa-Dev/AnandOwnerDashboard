@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
-import { RefreshCw, ChevronDown, CalendarDays, LogOut, ChevronRight, WifiOff, Check } from 'lucide-react';
+import { RefreshCw, ChevronDown, CalendarDays, LogOut, ChevronRight, WifiOff, Check, Loader2 } from 'lucide-react';
 import { supabase, supabaseConfigured } from './config/supabase';
 import { BRANCH_OPTIONS, getSavedBranch, saveBranch } from './lib/branchMenu';
 import { fetchAllRows } from './lib/fetchAll';
 import { fetchMenuItems, buildCategoryLookup } from './lib/menu';
+import { registerItemNamesMr } from './i18n/menuNames';
+import { DashLangContext, dt } from './i18n/dashExtra';
+import { getSession, onAuthChange, fetchAccount, canSeeDashboard, allowedBranchIds, signOut } from './lib/auth';
 import { resolveRange, previousRange, formatISTTime, formatDateKey } from './lib/time';
 import { enrichBills, inr, num } from './lib/analytics';
-import { getLang, setLang, registerNames } from './i18n';
 
 import { LoadingBlock } from './components/dashboard/shared';
 
@@ -18,14 +20,15 @@ const CustomerInsightsTab = lazy(() => import('./components/dashboard/CustomerIn
 const ParcelTab = lazy(() => import('./components/dashboard/ParcelTab'));
 const ReportsTab = lazy(() => import('./components/dashboard/ReportsTab'));
 const ServiceTimingTab = lazy(() => import('./components/dashboard/ServiceTimingTab'));
+const TrendsTab = lazy(() => import('./components/dashboard/TrendsTab'));
 
 import Sheet from './components/shell/Sheet';
 import BottomNav, { MAIN_TABS, MORE_TABS } from './components/shell/BottomNav';
-import PinGate, { OWNER_PIN, isUnlocked, lockNow } from './components/shell/PinGate';
+import LoginGate from './components/shell/LoginGate';
 
 const TITLES = {
   overview: 'Overview', time: 'Sales & Time', menu: 'Menu Intelligence', service: 'Service Speed',
-  customers: 'Customer Insights', parcel: 'Parcel Analysis', reports: 'Reports',
+  customers: 'Customer Insights', parcel: 'Parcel Analysis', reports: 'Reports', trends: 'Trends',
 };
 const RANGES = [
   { id: 'today', label: 'Today' },
@@ -33,6 +36,8 @@ const RANGES = [
   { id: 'last7days', label: '7 days' },
   { id: 'last30days', label: '30 days' },
 ];
+const LANG_KEY = 'owner_lang';
+const savedLang = () => { try { return localStorage.getItem(LANG_KEY) === 'mr' ? 'mr' : 'en'; } catch { return 'en'; } };
 const COLUMNS = 'id, branch, table_number, total, items, completed_at, is_parcel';
 const AUTO_REFRESH_MS = 60 * 1000;
 
@@ -50,17 +55,18 @@ VITE_SUPABASE_ANON_KEY=your-anon-key`}</pre>
 }
 
 // "All branches" quick comparison (only when the combined view is selected)
-function BranchComparison({ bills }) {
+function BranchComparison({ bills, branchIds, lang }) {
   const by = {};
   bills.forEach(b => { const k = b.branch || 'unknown'; (by[k] = by[k] || { revenue: 0, orders: 0 }); by[k].revenue += parseFloat(b.total) || 0; by[k].orders += 1; });
-  const rows = BRANCH_OPTIONS.map(b => ({ id: b.id, label: b.label.en, ...(by[b.id] || { revenue: 0, orders: 0 }) }));
+  const rows = BRANCH_OPTIONS.filter(b => !branchIds || branchIds.includes(b.id))
+    .map(b => ({ id: b.id, label: b.label[lang] || b.label.en, ...(by[b.id] || { revenue: 0, orders: 0 }) }));
   return (
     <div className="grid grid-cols-2 gap-3 mb-3">
       {rows.map(r => (
         <div key={r.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3.5">
           <p className="text-xs text-gray-500">{r.label}</p>
           <p className="text-lg font-bold text-orange-600 leading-tight">{inr(r.revenue)}</p>
-          <p className="text-[11px] text-gray-400">{num(r.orders)} orders</p>
+          <p className="text-[11px] text-gray-400">{dt('{n} orders', lang, { n: num(r.orders) })}</p>
         </div>
       ))}
     </div>
@@ -68,12 +74,19 @@ function BranchComparison({ bills }) {
 }
 
 export default function App() {
-  const [unlocked, setUnlocked] = useState(isUnlocked());
+  // signed in with a billing-app account that may see the dashboard
+  const [auth, setAuth] = useState({ status: 'checking', account: null, message: '' }); // checking | signedOut | ok
+  const [lang, setLangState] = useState(savedLang);
+  const setLang = (l) => { setLangState(l); try { localStorage.setItem(LANG_KEY, l); } catch { /* private mode */ } };
+  const L = (text, vars) => dt(text, lang, vars);
   const [activeTab, setActiveTab] = useState('overview');
   const [dateRange, setDateRange] = useState('today');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [branch, setBranch] = useState(getSavedBranch() || BRANCH_OPTIONS[0]?.id || 'all');
+  const branchIds = allowedBranchIds(auth.account);                 // null = every branch
+  const branchChoices = BRANCH_OPTIONS.filter(b => !branchIds || branchIds.includes(b.id));
+  const canAll = !branchIds || branchChoices.length > 1;
   const [rawBills, setRawBills] = useState([]);
   const [rawPrev, setRawPrev] = useState([]);
   const [menuItems, setMenuItems] = useState([]);
@@ -83,9 +96,6 @@ export default function App() {
   const [lastRefresh, setLastRefresh] = useState(new Date());
   const [online, setOnline] = useState(navigator.onLine);
   const [sheet, setSheet] = useState(null); // 'range' | 'branch' | 'more'
-  const lang = getLang();
-  // switching language saves it and reloads, so the whole screen is always in one language
-  const chooseLang = (l) => { if (l !== lang) { setLang(l); window.location.reload(); } };
   const [draftStart, setDraftStart] = useState('');
   const [draftEnd, setDraftEnd] = useState('');
 
@@ -126,7 +136,40 @@ export default function App() {
     }
   }, [dateRange, customStart, customEnd, fetchBillsBetween]);
 
-  const ready = unlocked && supabaseConfigured;
+  const ready = auth.status === 'ok' && supabaseConfigured;
+
+  // who is signed in? (session is kept on this phone; the account is re-checked on every start)
+  useEffect(() => {
+    if (!supabaseConfigured) return undefined;
+    let alive = true;
+    const check = async (session) => {
+      if (!session) { if (alive) setAuth(a => ({ status: 'signedOut', account: null, message: a.message })); return; }
+      try {
+        const account = await fetchAccount();
+        if (!alive) return;
+        if (canSeeDashboard(account)) setAuth({ status: 'ok', account, message: '' });
+        else {
+          await signOut();
+          if (alive) setAuth({ status: 'signedOut', account: null, message: dt('This account is not allowed to see the dashboard. Ask the owner to give it the "Sales dashboard" permission.', savedLang()) });
+        }
+      } catch {
+        if (alive) setAuth({ status: 'signedOut', account: null, message: dt('Could not check the account. Check the internet and try again.', savedLang()) });
+      }
+    };
+    getSession().then(check);
+    const off = onAuthChange((event, session) => {
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') check(session);
+    });
+    return () => { alive = false; off(); };
+  }, []);
+
+  // keep the chosen branch inside what this account may see
+  useEffect(() => {
+    if (auth.status !== 'ok') return;
+    const ok = (branch === 'all' && canAll) || branchChoices.some(b => b.id === branch);
+    if (!ok) setBranch(branchChoices[0]?.id || 'all');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.status, auth.account]);
 
   // load now, then keep fresh: every minute while visible, and the moment the app comes back / the network returns
   useEffect(() => {
@@ -145,7 +188,7 @@ export default function App() {
     return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
   }, []);
 
-  useEffect(() => { if (ready) fetchMenuItems().then(({ items }) => { setMenuItems(items); registerNames(items); }); }, [ready]);
+  useEffect(() => { if (ready) fetchMenuItems().then(({ items }) => { registerItemNamesMr(items); setMenuItems(items); }); }, [ready]);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [activeTab]);
 
   const categoryLookup = useMemo(() => buildCategoryLookup(menuItems), [menuItems]);
@@ -153,9 +196,14 @@ export default function App() {
   const prevBills = useMemo(() => enrichBills(rawPrev, categoryLookup), [rawPrev, categoryLookup]);
 
   if (!supabaseConfigured) return <SetupScreen />;
-  if (!unlocked) return <PinGate onUnlock={() => setUnlocked(true)} />;
+  if (auth.status === 'checking') {
+    return <div className="min-h-screen bg-orange-500 flex items-center justify-center text-white"><Loader2 size={30} className="animate-spin" /></div>;
+  }
+  if (auth.status !== 'ok') {
+    return <DashLangContext.Provider value={lang}><LoginGate message={auth.message} lang={lang} onLanguage={setLang} /></DashLangContext.Provider>;
+  }
 
-  const props = { bills, prevBills, range, prevRange, dateRange, loading, menuItems, branch };
+  const props = { bills, prevBills, range, prevRange, dateRange, loading, menuItems, branch, lang };
   const tab = (() => {
     switch (activeTab) {
       case 'time': return <TimeAnalyticsTab {...props} />;
@@ -164,54 +212,61 @@ export default function App() {
       case 'parcel': return <ParcelTab {...props} />;
       case 'customers': return <CustomerInsightsTab {...props} />;
       case 'reports': return <ReportsTab {...props} />;
+      case 'trends': return <TrendsTab {...props} />;
       default: return <OverviewTab {...props} />;
     }
   })();
 
   const showEmpty = !loading && !error && !customIncomplete && bills.length === 0;
-  const branchLabel = branch === 'all' ? 'All branches' : (BRANCH_OPTIONS.find(b => b.id === branch)?.label.en || branch);
-  const rangeLabel = range ? `${formatDateKey(range.startKey, false)}${range.days > 1 ? ` – ${formatDateKey(range.endKey, false)}` : ''}` : 'Pick dates';
+  const branchLabel = branch === 'all' ? L('All branches') : (BRANCH_OPTIONS.find(b => b.id === branch)?.label[lang] || BRANCH_OPTIONS.find(b => b.id === branch)?.label.en || branch);
+  const rangeLabel = range ? `${formatDateKey(range.startKey, false)}${range.days > 1 ? ` – ${formatDateKey(range.endKey, false)}` : ''}` : L('Pick dates');
+  const isTrends = activeTab === 'trends'; // looks at the last 12 weeks by itself
 
   const applyCustom = () => { setCustomStart(draftStart); setCustomEnd(draftEnd); setDateRange('custom'); setSheet(null); };
   const chooseBranch = (id) => { setBranch(id); if (id !== 'all') saveBranch(id); setSheet(null); };
 
   return (
+    <DashLangContext.Provider value={lang}>
     <div className="min-h-screen bg-gray-50">
       {/* ---------- sticky header ---------- */}
       <header className="sticky top-0 z-40 bg-orange-500 text-white shadow-md" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="max-w-6xl mx-auto px-4 pt-3 pb-2.5">
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
-              <h1 className="text-lg font-bold leading-tight truncate">{TITLES[activeTab]}</h1>
+              <h1 className="text-lg font-bold leading-tight truncate">{L(TITLES[activeTab])}</h1>
               <p className="text-[11px] text-white/85 truncate">
-                {range ? `${rangeLabel} · ${num(bills.length)} bills · ` : ''}Updated {formatISTTime(lastRefresh)}
+                {isTrends ? `${L('Last 12 weeks')} · ` : range ? `${rangeLabel} · ${L('{n} bills', { n: num(bills.length) })} · ` : ''}{L('Updated {t}', { t: formatISTTime(lastRefresh) })}
               </p>
             </div>
+            <button onClick={() => setLang(lang === 'mr' ? 'en' : 'mr')} aria-label="Language / भाषा"
+              className="shrink-0 px-2.5 py-1.5 rounded-full bg-white/20 text-xs font-bold active:bg-white/30">
+              {lang === 'mr' ? 'EN' : 'मराठी'}
+            </button>
             <button onClick={() => setSheet('branch')} className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/20 text-sm font-semibold active:bg-white/30 max-w-[40%]">
               <span className="truncate">{branchLabel}</span><ChevronDown size={16} className="shrink-0" />
             </button>
-            <button onClick={() => fetchData({ silent: true })} aria-label="Refresh" className="p-2 rounded-full bg-white/20 active:bg-white/30">
+            <button onClick={() => fetchData({ silent: true })} aria-label={L('Refresh data')} className="p-2 rounded-full bg-white/20 active:bg-white/30">
               <RefreshCw size={18} className={loading || refreshing ? 'animate-spin' : ''} />
             </button>
           </div>
 
-          <div className="flex gap-2 mt-2.5 overflow-x-auto no-scrollbar -mx-4 px-4">
+          {!isTrends && <div className="flex gap-2 mt-2.5 overflow-x-auto no-scrollbar -mx-4 px-4">
             {RANGES.map(r => (
               <button
                 key={r.id}
                 onClick={() => setDateRange(r.id)}
                 className={`shrink-0 px-3.5 py-1.5 rounded-full text-sm font-semibold transition-colors ${dateRange === r.id ? 'bg-white text-orange-600' : 'bg-white/20 text-white active:bg-white/30'}`}
               >
-                {r.label}
+                {L(r.label)}
               </button>
             ))}
             <button
               onClick={() => { setDraftStart(customStart); setDraftEnd(customEnd); setSheet('range'); }}
               className={`shrink-0 flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm font-semibold ${dateRange === 'custom' ? 'bg-white text-orange-600' : 'bg-white/20 text-white active:bg-white/30'}`}
             >
-              <CalendarDays size={15} /> {dateRange === 'custom' && range ? rangeLabel : 'Custom'}
+              <CalendarDays size={15} /> {dateRange === 'custom' && range ? rangeLabel : L('Custom')}
             </button>
-          </div>
+          </div>}
         </div>
       </header>
 
@@ -219,21 +274,23 @@ export default function App() {
       <main className="max-w-6xl mx-auto px-3 sm:px-4 pt-3 pb-28">
         {!online && (
           <div className="mb-3 flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm p-3">
-            <WifiOff size={16} /> You are offline. Showing the last data loaded.
+            <WifiOff size={16} /> {L('You are offline. Showing the last data loaded.')}
           </div>
         )}
-        {error && <div className="mb-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>}
+        {error && !isTrends && <div className="mb-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{L('Could not load data. Check your connection and try Refresh.')}</div>}
 
-        {branch === 'all' && !loading && bills.length > 0 && activeTab === 'overview' && <BranchComparison bills={bills} />}
+        {branch === 'all' && !loading && bills.length > 0 && activeTab === 'overview' && <BranchComparison bills={bills} branchIds={branchIds} lang={lang} />}
 
-        {customIncomplete ? (
+        {isTrends ? (
+          <div key={activeTab} className="fade-up space-y-3"><Suspense fallback={<LoadingBlock />}>{tab}</Suspense></div>
+        ) : customIncomplete ? (
           <div className="text-center py-14 text-gray-500 bg-white rounded-2xl border border-gray-100 text-sm">
-            Pick a start and an end date to see that period.
+            {L('Pick a start and an end date to see that period.')}
           </div>
         ) : showEmpty && activeTab !== 'reports' ? (
           <div className="text-center py-14 bg-white rounded-2xl border border-gray-100">
-            <p className="text-base font-semibold text-gray-700">No completed bills in this period</p>
-            <p className="text-sm text-gray-500 mt-1">Try another date range or branch.</p>
+            <p className="text-base font-semibold text-gray-700">{L('No completed bills in this period')}</p>
+            <p className="text-sm text-gray-500 mt-1">{L('Try a different date range or branch.')}</p>
           </div>
         ) : (
           <div key={activeTab} className="fade-up space-y-3"><Suspense fallback={<LoadingBlock />}>{tab}</Suspense></div>
@@ -244,28 +301,28 @@ export default function App() {
 
       {/* ---------- sheets ---------- */}
       {sheet === 'range' && (
-        <Sheet title="Custom dates" onClose={() => setSheet(null)}>
+        <Sheet title={L('Custom dates')} onClose={() => setSheet(null)}>
           <div className="space-y-4">
-            <label className="block text-sm font-medium text-gray-700">From
+            <label className="block text-sm font-medium text-gray-700">{L('From')}
               <input type="date" value={draftStart} max={draftEnd || undefined} onChange={e => setDraftStart(e.target.value)}
                 className="mt-1 w-full px-4 py-3 border border-gray-300 rounded-xl text-base" />
             </label>
-            <label className="block text-sm font-medium text-gray-700">To
+            <label className="block text-sm font-medium text-gray-700">{L('To')}
               <input type="date" value={draftEnd} min={draftStart || undefined} onChange={e => setDraftEnd(e.target.value)}
                 className="mt-1 w-full px-4 py-3 border border-gray-300 rounded-xl text-base" />
             </label>
             <button onClick={applyCustom} disabled={!draftStart || !draftEnd}
               className="w-full py-3.5 rounded-xl bg-orange-500 text-white font-bold disabled:opacity-40 active:bg-orange-600">
-              Show this period
+              {L('Show this period')}
             </button>
           </div>
         </Sheet>
       )}
 
       {sheet === 'branch' && (
-        <Sheet title="Branch" onClose={() => setSheet(null)}>
+        <Sheet title={L('Branch')} onClose={() => setSheet(null)}>
           <div className="space-y-2">
-            {[...BRANCH_OPTIONS.map(b => ({ id: b.id, label: b.label.en })), { id: 'all', label: 'All branches (combined)' }].map(b => (
+            {[...branchChoices.map(b => ({ id: b.id, label: b.label[lang] || b.label.en })), ...(canAll ? [{ id: 'all', label: L('All Branches (Combined)') }] : [])].map(b => (
               <button key={b.id} onClick={() => chooseBranch(b.id)}
                 className={`w-full flex items-center justify-between px-4 py-3.5 rounded-xl border text-left font-semibold ${branch === b.id ? 'border-orange-500 bg-orange-50 text-orange-700' : 'border-gray-200 text-gray-800 active:bg-gray-50'}`}>
                 {b.label}{branch === b.id && <Check size={18} />}
@@ -276,35 +333,27 @@ export default function App() {
       )}
 
       {sheet === 'more' && (
-        <Sheet title="More" onClose={() => setSheet(null)}>
+        <Sheet title={L('More')} onClose={() => setSheet(null)}>
           <div className="space-y-2">
-            <div className="flex items-center justify-between rounded-xl border border-gray-200 px-4 py-3 mb-3">
-              <span className="font-semibold text-gray-900">{lang === 'mr' ? 'भाषा' : 'Language'}</span>
-              <div className="flex rounded-full bg-gray-100 p-1">
-                {[['en', 'English'], ['mr', 'मराठी']].map(([id, label]) => (
-                  <button key={id} onClick={() => chooseLang(id)}
-                    className={`px-4 py-1.5 rounded-full text-sm font-semibold transition-colors ${lang === id ? 'bg-orange-500 text-white' : 'text-gray-600'}`}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
             {MORE_TABS.map(t => (
               <button key={t.id} onClick={() => { setActiveTab(t.id); setSheet(null); }}
                 className={`w-full flex items-center justify-between px-4 py-3.5 rounded-xl border text-left ${activeTab === t.id ? 'border-orange-500 bg-orange-50' : 'border-gray-200 active:bg-gray-50'}`}>
-                <span><span className="block font-semibold text-gray-900">{t.label}</span><span className="block text-xs text-gray-500">{t.hint}</span></span>
+                <span>
+                  <span className="flex items-center gap-1.5 font-semibold text-gray-900">{L(t.label)}{t.isNew && <span className="text-[10px] font-bold uppercase bg-orange-500 text-white rounded-full px-1.5 py-0.5">{L('New')}</span>}</span>
+                  <span className="block text-xs text-gray-500">{L(t.hint)}</span>
+                </span>
                 <ChevronRight size={18} className="text-gray-400" />
               </button>
             ))}
-            {OWNER_PIN && (
-              <button onClick={() => { lockNow(); setSheet(null); setUnlocked(false); }}
-                className="w-full flex items-center gap-2 px-4 py-3.5 rounded-xl border border-gray-200 text-gray-700 font-semibold active:bg-gray-50 mt-3">
-                <LogOut size={18} /> Lock app
-              </button>
-            )}
+            <button onClick={() => { setSheet(null); signOut(); }}
+              className="w-full flex items-center gap-2 px-4 py-3.5 rounded-xl border border-gray-200 text-gray-700 font-semibold active:bg-gray-50 mt-3">
+              <LogOut size={18} /> {L('Sign out')}
+              <span className="ml-auto text-xs font-normal text-gray-400 truncate">{auth.account?.display_name || auth.account?.username}</span>
+            </button>
           </div>
         </Sheet>
       )}
     </div>
+    </DashLangContext.Provider>
   );
 }

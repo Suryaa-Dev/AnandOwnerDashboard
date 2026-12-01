@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowUp, ArrowDown } from 'lucide-react';
+import { useDt } from '../../i18n/dashExtra';
 
 /* Shared dashboard building blocks, tuned for phones:
    compact padding, 2-up cards, text sizes that stay readable at 360 px.            */
@@ -12,7 +13,19 @@ export const ChartCard = ({ title, subtitle, children, className = '' }) => (
   </section>
 );
 
-export const LoadingBlock = ({ label = 'Loading…' }) => (
+// "yesterday" / "previous 7 days" in the dashboard language
+export const useCompareText = () => {
+  const L = useDt();
+  return (label) => {
+    const m = /^previous (\d+) days$/.exec(label || '');
+    return m ? L('previous {n} days', { n: m[1] }) : L(label);
+  };
+};
+
+export const LoadingBlock = ({ label: given }) => {
+  const L = useDt();
+  const label = given || L('Loading…');
+  return (
   <div className="space-y-3" role="status" aria-label={label}>
     <div className="grid grid-cols-2 gap-3">
       {[0, 1, 2, 3].map(i => <div key={i} className="h-28 rounded-2xl bg-gray-200/70 animate-pulse" />)}
@@ -20,10 +33,12 @@ export const LoadingBlock = ({ label = 'Loading…' }) => (
     <div className="h-56 rounded-2xl bg-gray-200/70 animate-pulse" />
     <p className="text-center text-xs text-gray-400">{label}</p>
   </div>
-);
+  );
+};
 
-// `change` is a percentage, or null when there is no previous data to compare with.
 export const StatCard = ({ icon, title, value, change, compareLabel, color, invert = false }) => {
+  const L = useDt();
+  const compareText = useCompareText();
   const hasChange = change !== null && change !== undefined && isFinite(change);
   const rounded = hasChange ? Math.round(change * 10) / 10 : 0;
   const good = invert ? rounded < 0 : rounded > 0;
@@ -42,7 +57,7 @@ export const StatCard = ({ icon, title, value, change, compareLabel, color, inve
       <p className="text-xl sm:text-2xl font-bold text-gray-900 leading-tight break-words">{value}</p>
       {compareLabel && (
         <p className="text-[11px] text-gray-400 mt-1 leading-tight">
-          {hasChange ? `vs ${compareLabel}` : `no data for ${compareLabel}`}
+          {hasChange ? L('vs {x}', { x: compareText(compareLabel) }) : L('no data for {x}', { x: compareText(compareLabel) })}
         </p>
       )}
     </div>
